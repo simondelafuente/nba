@@ -82,7 +82,7 @@ with tab1:
     
     with col1:
         st.subheader("Datos del Jugador")
-        p1_jugador = st.text_input("Nombre del Jugador", "Giannis Antetokounmpo", key="p1_name")
+        p1_jugador = st.text_input("Nombre del Jugador", "Luka doncic", key="p1_name")
         
         stat_options = {"Puntos (PTS)": "PTS", "Rebotes (REB)": "REB", "Asistencias (AST)": "AST", "Triples (FG3M)": "FG3M"}
         p1_stat_label = st.selectbox("Estadística", list(stat_options.keys()), key="p1_stat")
@@ -154,6 +154,7 @@ with tab2:
     st.subheader("Simulador de Combinadas (Parlays)")
     col_form, col_ticket = st.columns([1, 2])
     
+    # --- COLUMNA IZQUIERDA: FORMULARIO ---
     with col_form:
         with st.form("parlay_form"):
             st.markdown("**Agregar Selección**")
@@ -163,12 +164,8 @@ with tab2:
             p2_stat_col = stat_options[p2_stat_label]
             
             c1, c2 = st.columns(2)
-            
-            # --- CORRECCIÓN AQUÍ ---
-            # Ahora definimos explícitamente min_value, max_value y value
             p2_linea = c1.number_input("Línea", min_value=0.5, max_value=100.0, value=25.5, step=0.5)
             p2_cuota = c2.number_input("Cuota", min_value=1.01, max_value=50.0, value=1.85, step=0.01)
-            # -----------------------
             
             st.markdown("---")
             p2_games = st.slider("Muestra (Partidos)", 5, 30, 10)
@@ -182,7 +179,6 @@ with tab2:
                     df_proc, hit_rate, cant = procesar_estadisticas(df_raw, p2_stat_col, p2_linea, p2_games, p2_min)
                     
                     if df_proc is not None:
-                        # Guardar en Session State
                         item = {
                             "Jugador": nombre_real,
                             "Stat": p2_stat_col,
@@ -198,42 +194,66 @@ with tab2:
                 else:
                     st.error("Jugador no encontrado.")
 
+    # --- COLUMNA DERECHA: EL TICKET INTERACTIVO ---
     with col_ticket:
         if len(st.session_state.ticket) > 0:
             st.markdown("### 🎫 Tu Ticket Actual")
+            st.info("Revisa tus selecciones. Elimina las que no te convenzan.")
+
+            # ENCABEZADOS DE LA TABLA "MANUAL"
+            h1, h2, h3, h4, h5 = st.columns([3, 1.5, 1.5, 1.5, 0.5])
+            h1.markdown("**Jugador / Stat**")
+            h2.markdown("**Línea**")
+            h3.markdown("**Cuota**")
+            h4.markdown("**Prob.**")
+            h5.markdown("") 
+
+            st.markdown("---")
+
+            # --- BUCLE PARA GENERAR FILAS ---
+            for i, item in enumerate(st.session_state.ticket):
+                c1, c2, c3, c4, c5 = st.columns([3, 1.5, 1.5, 1.5, 0.5])
+                
+                # Datos
+                c1.write(f"{item['Jugador']}")
+                c1.caption(f"{item['Stat']}")
+                c2.write(f"> {item['Línea']}")
+                c3.write(f"{item['Cuota']:.2f}")
+                
+                # Probabilidad con color
+                prob_pct = item['Prob_Real'] * 100
+                c4.write(f"{prob_pct:.1f}%")
+                
+                # BOTÓN DE ELIMINAR
+                if c5.button("❌", key=f"del_{i}", help="Eliminar esta línea"):
+                    st.session_state.ticket.pop(i)
+                    st.rerun()
+
+            st.markdown("---")
             
-            # Crear DataFrame para mostrar bonito
+            # --- CÁLCULOS FINALES ---
             ticket_df = pd.DataFrame(st.session_state.ticket)
-            display_df = ticket_df.copy()
-            display_df['Prob_Real'] = (display_df['Prob_Real'] * 100).map('{:.1f}%'.format)
-            
-            st.dataframe(display_df[['Jugador', 'Stat', 'Línea', 'Cuota', 'Prob_Real']], use_container_width=True)
-            
-            # Botón borrar
-            if st.button("🗑️ Vaciar Ticket"):
-                st.session_state.ticket = []
-                st.rerun()
-            
-            st.divider()
-            
-            # --- MATEMÁTICA DEL PARLAY ---
             cuota_total = ticket_df['Cuota'].prod()
             prob_real_total = ticket_df['Prob_Real'].prod()
             ev_total = (prob_real_total * cuota_total) - 1
             fair_odds = 1 / prob_real_total if prob_real_total > 0 else 0
 
+            # Métricas
             col_res1, col_res2, col_res3 = st.columns(3)
             col_res1.metric("Cuota Combinada", f"{cuota_total:.2f}")
             col_res2.metric("Probabilidad Real", f"{prob_real_total*100:.2f}%")
             col_res3.metric("EV Total", f"{ev_total*100:.1f}%", delta_color="normal",
                             delta="Rentable" if ev_total > 0 else "Malo")
 
-            st.caption(f"Para que sea justo (Fair Value), la cuota debería ser: {fair_odds:.2f}")
-            
             if ev_total > 0.10:
-                st.success("🔥 **PARLAY DE ALTO VALOR:** Las estadísticas respaldan esta combinación.")
+                st.success(f"🔥 **VALOR ALTO:** La cuota justa debería ser {fair_odds:.2f}. ¡Tienes ventaja!")
             elif ev_total < -0.10:
-                st.error("💀 **PARLAY PELIGROSO:** Estás asumiendo mucho más riesgo del que paga la cuota.")
+                st.error(f"💀 **NO RENTABLE:** Estás pagando mucho riesgo. La cuota justa es {fair_odds:.2f}.")
+
+            # Botón para borrar todo
+            if st.button("🗑️ Vaciar Todo el Ticket"):
+                st.session_state.ticket = []
+                st.rerun()
             
         else:
-            st.info("👈 Usa el formulario de la izquierda para agregar apuestas a tu combinada.")
+            st.info("👈 Usa el formulario de la izquierda para agregar apuestas.")
