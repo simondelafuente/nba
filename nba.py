@@ -4,11 +4,16 @@ from nba_api.stats.static import players
 from nba_api.stats.endpoints import playergamelog
 import time
 
-# --- CONFIGURACIÓN DE LA PÁGINA ---
-st.set_page_config(page_title="NBA Value Bet Finder", page_icon="🏀", layout="centered")
+# --- CONFIGURACIÓN GLOBAL ---
+st.set_page_config(page_title="NBA Pro Betting Model", page_icon="🏀", layout="wide")
+
+# --- INICIALIZAR ESTADO (MEMORIA) ---
+if 'ticket' not in st.session_state:
+    st.session_state.ticket = []
 
 # --- FUNCIONES AUXILIARES ---
 def limpiar_minutos(val):
+    """Convierte minutos '24:12' o '24' a float 24.2"""
     try:
         if isinstance(val, (int, float)): return float(val)
         val_str = str(val).strip()
@@ -16,8 +21,8 @@ def limpiar_minutos(val):
         else: return float(val_str)
     except: return 0.0
 
-@st.cache_data(ttl=3600) # Guardamos en caché por 1 hora para no saturar la API
-def obtener_datos(jugador, temporada):
+@st.cache_data(ttl=3600) # Caché de 1 hora
+def obtener_datos_api(jugador, temporada):
     nba_players = players.find_players_by_full_name(jugador)
     if not nba_players: return None, "Jugador no encontrado"
     
@@ -25,93 +30,210 @@ def obtener_datos(jugador, temporada):
     nombre = nba_players[0]['full_name']
     
     try:
+        # Pequeña pausa para no saturar la API
+        time.sleep(0.6)
         gamelog = playergamelog.PlayerGameLog(player_id=player_id, season=temporada)
         df = gamelog.get_data_frames()[0]
         return df, nombre
     except Exception as e:
-        return None, f"Error API: {e}"
+        return None, f"Error de conexión API: {e}"
 
-# --- INTERFAZ GRÁFICA ---
-st.title("🏀 NBA Value Bet Finder")
-st.markdown("Calculadora de **Valor Esperado (EV)** basada en rendimiento reciente.")
+def procesar_estadisticas(df, stat_col, linea, n_partidos, min_minutos):
+    # 1. Limpieza de minutos
+    df['MIN_CLEAN'] = df['MIN'].apply(limpiar_minutos)
+    
+    # 2. Filtrar partidos válidos (Minutos)
+    df_validos = df[df['MIN_CLEAN'] >= min_minutos].copy()
+    
+    # 3. Cortar los últimos N partidos
+    ultimos_n = df_validos.head(n_partidos).copy()
+    
+    if len(ultimos_n) == 0:
+        return None, 0, 0
+    
+    # 4. Cálculos
+    overs = ultimos_n[ultimos_n[stat_col] > linea]
+    hit_rate = len(overs) / len(ultimos_n)
+    
+    # 5. Splits (Local vs Visitante)
+    ultimos_n['LOC_VIS'] = ultimos_n['MATCHUP'].apply(lambda x: '🏠 CASA' if 'vs.' in x else '✈️ FUERA')
+    
+    return ultimos_n, hit_rate, len(ultimos_n)
 
-# Sidebar (Barra lateral para inputs)
+# --- INTERFAZ DE USUARIO ---
+st.title("🏀 NBA Pro Betting Model")
+st.markdown("Herramienta avanzada de análisis de valor (EV+) y simulación de combinadas.")
+
+# Configuración global en Sidebar
 with st.sidebar:
     st.header("⚙️ Configuración")
-    jugador_input = st.text_input("Nombre del Jugador", value="LeBron James")
-    temporada = st.selectbox("Temporada", ["2025-26", "2024-25"])
-    
+    temporada_input = st.selectbox("Temporada", ["2025-26", "2024-25"])
     st.divider()
-    
-    stat_opcion = st.selectbox("Estadística", ["Puntos (PTS)", "Rebotes (REB)", "Asistencias (AST)", "Triples (FG3M)"])
-    mapa_stats = {"Puntos (PTS)": "PTS", "Rebotes (REB)": "REB", "Asistencias (AST)": "AST", "Triples (FG3M)": "FG3M"}
-    columna_stat = mapa_stats[stat_opcion]
-    
-    linea = st.number_input(f"Línea de Apuesta ({columna_stat})", value=25.5, step=0.5)
-    cuota = st.number_input("Cuota (Odds)", value=1.85, step=0.01)
-    
-    st.divider()
-    
-    n_partidos = st.slider("Partidos a analizar", 5, 30, 10)
-    min_minutos = st.slider("Minutos mínimos jugados", 0, 48, 15)
+    st.info("Desarrollado con Python & Streamlit")
 
-    boton_buscar = st.button("🔎 Analizar Valor", type="primary")
+# --- PESTAÑAS PRINCIPALES ---
+tab1, tab2 = st.tabs(["🔍 Analizador Profundo (Single)", "🎫 Armador de Parlays (Combo)"])
 
-# --- LÓGICA PRINCIPAL ---
-if boton_buscar:
-    with st.spinner(f'Buscando datos de {jugador_input}...'):
-        df, resultado = obtener_datos(jugador_input, temporada)
+# ==========================================
+# PESTAÑA 1: ANALIZADOR INDIVIDUAL (Deep Dive)
+# ==========================================
+with tab1:
+    col1, col2 = st.columns([1, 2])
     
-    if df is None:
-        st.error(resultado)
-    else:
-        # Procesamiento
-        df['MIN_CLEAN'] = df['MIN'].apply(limpiar_minutos)
-        df_validos = df[df['MIN_CLEAN'] >= min_minutos].copy()
+    with col1:
+        st.subheader("Datos del Jugador")
+        p1_jugador = st.text_input("Nombre del Jugador", "Giannis Antetokounmpo", key="p1_name")
         
-        ultimos_n = df_validos.head(n_partidos).copy()
+        stat_options = {"Puntos (PTS)": "PTS", "Rebotes (REB)": "REB", "Asistencias (AST)": "AST", "Triples (FG3M)": "FG3M"}
+        p1_stat_label = st.selectbox("Estadística", list(stat_options.keys()), key="p1_stat")
+        p1_stat_col = stat_options[p1_stat_label]
         
-        if len(ultimos_n) == 0:
-            st.warning("No hay partidos válidos con esos filtros.")
+        c_linea, c_cuota = st.columns(2)
+        p1_linea = c_linea.number_input("Línea", value=29.5, step=0.5, key="p1_linea")
+        p1_cuota = c_cuota.number_input("Cuota", value=1.85, step=0.01, key="p1_cuota")
+        
+        st.markdown("---")
+        p1_games = st.slider("Partidos a analizar", 5, 50, 10, key="p1_games")
+        p1_min = st.slider("Minutos mínimos", 0, 40, 15, key="p1_min")
+        
+        btn_analizar = st.button("🔎 Analizar Detalladamente", type="primary")
+
+    with col2:
+        if btn_analizar:
+            with st.spinner(f"Analizando a {p1_jugador}..."):
+                df_raw, nombre_real = obtener_datos_api(p1_jugador, temporada_input)
+                
+                if df_raw is None:
+                    st.error(nombre_real)
+                else:
+                    df_proc, hit_rate, cant = procesar_estadisticas(df_raw, p1_stat_col, p1_linea, p1_games, p1_min)
+                    
+                    if df_proc is None:
+                        st.warning("No hay partidos suficientes con esos filtros.")
+                    else:
+                        # --- RESULTADOS PESTAÑA 1 ---
+                        ev = (hit_rate * p1_cuota) - 1
+                        prob_impl = 1 / p1_cuota
+                        
+                        st.subheader(f"Resultados: {nombre_real} ({p1_stat_col})")
+                        
+                        # Métricas Principales
+                        m1, m2, m3 = st.columns(3)
+                        m1.metric("Hit Rate (Tu Probabilidad)", f"{hit_rate*100:.1f}%", help=f"Superó la línea en {int(hit_rate*cant)} de {cant} partidos.")
+                        m2.metric("Probabilidad Implícita (Casa)", f"{prob_impl*100:.1f}%")
+                        m3.metric("Valor Esperado (EV)", f"{ev*100:.1f}%", delta_color="normal", 
+                                  delta="Rentable" if ev > 0 else "No Rentable")
+
+                        # Gráfico de Tendencia
+                        st.markdown("### 📈 Tendencia Reciente")
+                        chart_data = df_proc[['GAME_DATE', p1_stat_col]].copy()
+                        chart_data['GAME_DATE'] = pd.to_datetime(chart_data['GAME_DATE'])
+                        chart_data = chart_data.set_index('GAME_DATE').sort_index()
+                        
+                        st.line_chart(chart_data)
+                        st.caption(f"Línea de apuesta: {p1_linea}")
+
+                        # Splits Casa/Fuera
+                        st.markdown("### 🏠 Splits: Casa vs Visitante")
+                        promedios = df_proc.groupby('LOC_VIS')[p1_stat_col].mean()
+                        
+                        s1, s2 = st.columns(2)
+                        val_casa = promedios.get('🏠 CASA', 0)
+                        val_fuera = promedios.get('✈️ FUERA', 0)
+                        
+                        s1.metric("Promedio en Casa", f"{val_casa:.1f}")
+                        s2.metric("Promedio de Visita", f"{val_fuera:.1f}")
+                        
+                        if abs(val_casa - val_fuera) > 3:
+                            st.info(f"💡 DATO CLAVE: Hay mucha diferencia ({abs(val_casa-val_fuera):.1f}) dependiendo de dónde juega.")
+
+# ==========================================
+# PESTAÑA 2: ARMADOR DE PARLAYS (Simulador)
+# ==========================================
+with tab2:
+    st.subheader("Simulador de Combinadas (Parlays)")
+    col_form, col_ticket = st.columns([1, 2])
+    
+    with col_form:
+        with st.form("parlay_form"):
+            st.markdown("**Agregar Selección**")
+            p2_jugador = st.text_input("Jugador", "Stephen Curry")
+            
+            p2_stat_label = st.selectbox("Stat", list(stat_options.keys()))
+            p2_stat_col = stat_options[p2_stat_label]
+            
+            c1, c2 = st.columns(2)
+            
+            # --- CORRECCIÓN AQUÍ ---
+            # Ahora definimos explícitamente min_value, max_value y value
+            p2_linea = c1.number_input("Línea", min_value=0.5, max_value=100.0, value=25.5, step=0.5)
+            p2_cuota = c2.number_input("Cuota", min_value=1.01, max_value=50.0, value=1.85, step=0.01)
+            # -----------------------
+            
+            st.markdown("---")
+            p2_games = st.slider("Muestra (Partidos)", 5, 30, 10)
+            p2_min = st.slider("Mins Mínimos", 0, 40, 15)
+            
+            add_btn = st.form_submit_button("➕ Agregar al Ticket")
+            
+            if add_btn:
+                df_raw, nombre_real = obtener_datos_api(p2_jugador, temporada_input)
+                if df_raw is not None:
+                    df_proc, hit_rate, cant = procesar_estadisticas(df_raw, p2_stat_col, p2_linea, p2_games, p2_min)
+                    
+                    if df_proc is not None:
+                        # Guardar en Session State
+                        item = {
+                            "Jugador": nombre_real,
+                            "Stat": p2_stat_col,
+                            "Línea": p2_linea,
+                            "Cuota": p2_cuota,
+                            "Prob_Real": hit_rate,
+                            "Muestra": cant
+                        }
+                        st.session_state.ticket.append(item)
+                        st.success(f"Agregado: {nombre_real}")
+                    else:
+                        st.warning("Datos insuficientes.")
+                else:
+                    st.error("Jugador no encontrado.")
+
+    with col_ticket:
+        if len(st.session_state.ticket) > 0:
+            st.markdown("### 🎫 Tu Ticket Actual")
+            
+            # Crear DataFrame para mostrar bonito
+            ticket_df = pd.DataFrame(st.session_state.ticket)
+            display_df = ticket_df.copy()
+            display_df['Prob_Real'] = (display_df['Prob_Real'] * 100).map('{:.1f}%'.format)
+            
+            st.dataframe(display_df[['Jugador', 'Stat', 'Línea', 'Cuota', 'Prob_Real']], use_container_width=True)
+            
+            # Botón borrar
+            if st.button("🗑️ Vaciar Ticket"):
+                st.session_state.ticket = []
+                st.rerun()
+            
+            st.divider()
+            
+            # --- MATEMÁTICA DEL PARLAY ---
+            cuota_total = ticket_df['Cuota'].prod()
+            prob_real_total = ticket_df['Prob_Real'].prod()
+            ev_total = (prob_real_total * cuota_total) - 1
+            fair_odds = 1 / prob_real_total if prob_real_total > 0 else 0
+
+            col_res1, col_res2, col_res3 = st.columns(3)
+            col_res1.metric("Cuota Combinada", f"{cuota_total:.2f}")
+            col_res2.metric("Probabilidad Real", f"{prob_real_total*100:.2f}%")
+            col_res3.metric("EV Total", f"{ev_total*100:.1f}%", delta_color="normal",
+                            delta="Rentable" if ev_total > 0 else "Malo")
+
+            st.caption(f"Para que sea justo (Fair Value), la cuota debería ser: {fair_odds:.2f}")
+            
+            if ev_total > 0.10:
+                st.success("🔥 **PARLAY DE ALTO VALOR:** Las estadísticas respaldan esta combinación.")
+            elif ev_total < -0.10:
+                st.error("💀 **PARLAY PELIGROSO:** Estás asumiendo mucho más riesgo del que paga la cuota.")
+            
         else:
-            # Cálculos
-            overs = ultimos_n[ultimos_n[columna_stat] > linea]
-            hit_rate = len(overs) / len(ultimos_n)
-            ev = (hit_rate * cuota) - 1
-            prob_impl = 1 / cuota
-
-            # --- MOSTRAR RESULTADOS ---
-            st.subheader(f"Resultados: {resultado}")
-            
-            # Métricas grandes
-            col1, col2, col3 = st.columns(3)
-            col1.metric("Hit Rate (Real)", f"{hit_rate*100:.1f}%")
-            col2.metric("Prob. Implícita (Casa)", f"{prob_impl*100:.1f}%")
-            col3.metric("Valor Esperado (EV)", f"{ev*100:.1f}%", delta_color="normal")
-
-            # Veredicto Visual
-            if ev > 0.05:
-                st.success(f"✅ **APUESTA DE VALOR DETECTADA** (ROI: +{ev*100:.1f}%)")
-            elif ev < -0.05:
-                st.error(f"⛔ **NO HAY VALOR** (ROI: {ev*100:.1f}%)")
-            else:
-                st.info("⚖️ **NEUTRO** - Riesgo equilibrado")
-
-            # Gráfico de Tendencia
-            st.markdown("### 📈 Tendencia Reciente")
-            
-            # Preparamos datos para el gráfico
-            chart_data = ultimos_n[['GAME_DATE', columna_stat]].copy()
-            chart_data['GAME_DATE'] = pd.to_datetime(chart_data['GAME_DATE'])
-            chart_data = chart_data.set_index('GAME_DATE').sort_index()
-            
-            # Línea de referencia
-            st.line_chart(chart_data)
-            st.caption(f"La línea horizontal representa tu apuesta: {linea}")
-
-            # Tabla de Datos
-            with st.expander("Ver tabla de partidos detallada"):
-                ultimos_n['Resultado'] = ultimos_n.apply(
-                    lambda x: "✅ OVER" if x[columna_stat] > linea else "❌ UNDER", axis=1
-                )
-                st.dataframe(ultimos_n[['GAME_DATE', 'MATCHUP', 'MIN', columna_stat, 'Resultado']])
+            st.info("👈 Usa el formulario de la izquierda para agregar apuestas a tu combinada.")
