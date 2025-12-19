@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import altair as alt  # Librería para gráficos pro
 from nba_api.stats.static import players
 from nba_api.stats.endpoints import playergamelog
 import time
@@ -7,25 +8,20 @@ import os
 from datetime import datetime
 
 # --- CONFIGURACIÓN GLOBAL ---
-st.set_page_config(page_title="NBA Pro Betting System", page_icon="🏀", layout="wide")
+st.set_page_config(page_title="NBA Pro Betting System 4.0", page_icon="🏀", layout="wide")
 
-# --- GESTIÓN DE ARCHIVOS (CSV LOCAL) ---
+# --- GESTIÓN DE ARCHIVOS ---
 FILE_HISTORIAL = "historial_apuestas.csv"
 
 def cargar_historial():
     if not os.path.exists(FILE_HISTORIAL):
-        # Crear estructura inicial si no existe
         df = pd.DataFrame(columns=["Fecha", "Tipo", "Detalle", "Cuota", "Apostado", "Ganancia_Potencial", "Estado", "Resultado_Neto"])
         df.to_csv(FILE_HISTORIAL, index=False)
         return df
     try:
-        # Leer asegurando que no haya caché
         return pd.read_csv(FILE_HISTORIAL)
-    except pd.errors.EmptyDataError:
-        # Si el archivo existe pero está vacío (corrupto), lo reiniciamos
-        df = pd.DataFrame(columns=["Fecha", "Tipo", "Detalle", "Cuota", "Apostado", "Ganancia_Potencial", "Estado", "Resultado_Neto"])
-        df.to_csv(FILE_HISTORIAL, index=False)
-        return df
+    except:
+        return pd.DataFrame(columns=["Fecha", "Tipo", "Detalle", "Cuota", "Apostado", "Ganancia_Potencial", "Estado", "Resultado_Neto"])
 
 def guardar_historial(df):
     df.to_csv(FILE_HISTORIAL, index=False)
@@ -62,83 +58,154 @@ def procesar_estadisticas(df, stat_col, linea, n_partidos, min_minutos):
     ultimos_n['LOC_VIS'] = ultimos_n['MATCHUP'].apply(lambda x: '🏠 CASA' if 'vs.' in x else '✈️ FUERA')
     return ultimos_n, hit_rate, len(ultimos_n)
 
+# --- GRÁFICO MEJORADO ---
+def crear_grafico_detalle(df, stat_col, linea):
+    # Agregamos color según si superó la línea
+    df['Color'] = df[stat_col].apply(lambda x: 'Verde (Over)' if x > linea else 'Rojo (Under)')
+    
+    # Gráfico base
+    base = alt.Chart(df).encode(
+        x=alt.X('GAME_DATE:T', title="Fecha"),
+        y=alt.Y(f'{stat_col}:Q', title="Valor"),
+        tooltip=['GAME_DATE', 'MATCHUP', stat_col, 'MIN']
+    ).properties(height=300)
+
+    # Puntos (con colores)
+    puntos = base.mark_circle(size=100).encode(
+        color=alt.Color('Color', scale=alt.Scale(domain=['Verde (Over)', 'Rojo (Under)'], range=['#2ecc71', '#e74c3c']))
+    )
+
+    # Línea de tendencia (conectando puntos)
+    linea_tendencia = base.mark_line(color='gray', opacity=0.5)
+
+    # Línea de Apuesta (Referencia)
+    regla = alt.Chart(pd.DataFrame({'y': [linea]})).mark_rule(color='blue', strokeDash=[5, 5]).encode(y='y')
+
+    return (linea_tendencia + puntos + regla).interactive()
+
+# --- EVALUADOR DE APUESTA ---
+def evaluar_calidad_apuesta(ev_porcentaje):
+    if ev_porcentaje > 20:
+        return "💎 JOYA OCULTA", "Excelente. La casa está pagando muchísimo más de lo que debería.", "success"
+    elif ev_porcentaje > 5:
+        return "✅ BUENA APUESTA", "Rentable a largo plazo. Tienes ventaja matemática.", "success"
+    elif ev_porcentaje > -10:
+        return "⚖️ APUESTA JUSTA", "Riesgo equilibrado. Depende más de la suerte hoy.", "warning"
+    else:
+        return "💀 TRAMPA MORTAL", "Mala apuesta. La probabilidad real es muy baja para esa cuota.", "error"
+
 # --- INICIALIZAR ESTADO ---
 if 'ticket' not in st.session_state: st.session_state.ticket = []
 
 # --- INTERFAZ ---
-st.title("🏀 NBA Pro Betting System 3.1")
+st.title("🏀 NBA Pro Betting System 4.0")
 
 with st.sidebar:
     st.header("⚙️ Configuración")
     temporada_input = st.selectbox("Temporada", ["2025-26", "2024-25"])
     st.divider()
-    st.info("Datos guardados en 'historial_apuestas.csv'")
+    
+    # Mini vista previa del ticket en sidebar
+    if len(st.session_state.ticket) > 0:
+        st.markdown(f"**Ticket Activo: {len(st.session_state.ticket)}**")
+        if st.button("Ir al Parlay 👉"):
+            # Esto es un truco visual, idealmente el usuario hace click en el tab
+            pass 
 
 # --- TABS ---
 tab1, tab2, tab3 = st.tabs(["🔍 Analizador Single", "🎫 Armador de Parlays", "📜 Historial & Bankroll"])
 
 # ==========================================
-# TAB 1: SINGLE
+# TAB 1: SINGLE (CON BOTÓN DE AGREGAR Y GRÁFICO PRO)
 # ==========================================
 with tab1:
     col1, col2 = st.columns([1, 2])
     with col1:
         st.subheader("Datos del Jugador")
-        p1_jugador = st.text_input("Nombre", "Giannis Antetokounmpo")
+        p1_jugador = st.text_input("Nombre", "LeBron James")
         stat_options = {"Puntos (PTS)": "PTS", "Rebotes (REB)": "REB", "Asistencias (AST)": "AST", "Triples (FG3M)": "FG3M"}
         p1_stat_label = st.selectbox("Estadística", list(stat_options.keys()))
         p1_stat_col = stat_options[p1_stat_label]
-        p1_linea = st.number_input("Línea", value=29.5, step=0.5)
+        p1_linea = st.number_input("Línea", value=24.5, step=0.5)
         p1_cuota = st.number_input("Cuota", value=1.85, step=0.01)
+        st.markdown("---")
         p1_games = st.slider("Partidos", 5, 50, 10)
         p1_min = st.slider("Minutos Mín", 0, 40, 15)
-        btn_analizar = st.button("🔎 Analizar", type="primary")
-
+        
+        # Guardamos el análisis en session state para no perderlo al recargar
+        if st.button("🔎 Analizar", type="primary"):
+            st.session_state.analisis_actual = True
+        
     with col2:
-        if btn_analizar:
+        if 'analisis_actual' in st.session_state:
             with st.spinner("Analizando..."):
                 df_raw, nombre_real = obtener_datos_api(p1_jugador, temporada_input)
+                
                 if df_raw is not None:
                     df_proc, hit_rate, cant = procesar_estadisticas(df_raw, p1_stat_col, p1_linea, p1_games, p1_min)
+                    
                     if df_proc is not None:
+                        # Cálculo EV
                         ev = (hit_rate * p1_cuota) - 1
-                        st.metric("Hit Rate (Tu Probabilidad)", f"{hit_rate*100:.1f}%")
-                        st.metric("Valor Esperado (EV)", f"{ev*100:.1f}%", delta="Rentable" if ev > 0 else "No Rentable")
+                        ev_pct = ev * 100
                         
-                        chart_data = df_proc[['GAME_DATE', p1_stat_col]].copy()
-                        chart_data['GAME_DATE'] = pd.to_datetime(chart_data['GAME_DATE'])
-                        chart_data = chart_data.set_index('GAME_DATE').sort_index()
-                        st.line_chart(chart_data)
-                    else: st.warning("Datos insuficientes.")
+                        # --- ENCABEZADO DE RESULTADOS ---
+                        st.markdown(f"### Resultados: {nombre_real}")
+                        
+                        m1, m2, m3 = st.columns(3)
+                        m1.metric("Hit Rate (Real)", f"{hit_rate*100:.1f}%")
+                        m2.metric("Prob. Implícita", f"{(1/p1_cuota)*100:.1f}%")
+                        m3.metric("EV (Valor)", f"{ev_pct:.1f}%", delta="Bueno" if ev>0 else "Malo")
+                        
+                        # Calidad de Apuesta
+                        titulo_calidad, desc_calidad, color_calidad = evaluar_calidad_apuesta(ev_pct)
+                        if color_calidad == "success": st.success(f"**{titulo_calidad}:** {desc_calidad}")
+                        elif color_calidad == "warning": st.warning(f"**{titulo_calidad}:** {desc_calidad}")
+                        else: st.error(f"**{titulo_calidad}:** {desc_calidad}")
+
+                        # --- BOTÓN MÁGICO: AGREGAR AL TICKET ---
+                        st.markdown("---")
+                        col_btn_add, col_espacio = st.columns([1, 2])
+                        with col_btn_add:
+                            if st.button("➕ Agregar esta apuesta al Parlay", type="primary"):
+                                st.session_state.ticket.append({
+                                    "Jugador": nombre_real, "Stat": p1_stat_col, "Línea": p1_linea,
+                                    "Cuota": p1_cuota, "Prob_Real": hit_rate
+                                })
+                                st.toast(f"✅ {nombre_real} agregado al Ticket!")
+                        st.markdown("---")
+
+                        # --- GRÁFICO PRO (ALTAIR) ---
+                        st.markdown("### 📈 Rendimiento Visual")
+                        chart = crear_grafico_detalle(df_proc, p1_stat_col, p1_linea)
+                        st.altair_chart(chart, use_container_width=True)
+                        
+                    else: st.warning("Datos insuficientes con esos filtros.")
                 else: st.error("Jugador no encontrado.")
 
 # ==========================================
-# TAB 2: PARLAY BUILDER (MEJORADO VISUALMENTE)
+# TAB 2: PARLAY BUILDER (CON EVALUADOR)
 # ==========================================
 with tab2:
     st.subheader("Simulador de Combinadas")
     col_form, col_ticket = st.columns([1, 2])
     
-    # --- FORMULARIO IZQUIERDO ---
     with col_form:
+        st.info("💡 Tip: Puedes agregar apuestas rápidas aquí o usar el botón 'Agregar' desde la pestaña de Análisis.")
         with st.form("parlay_form"):
-            st.markdown("#### Agregar Selección")
-            p2_jugador = st.text_input("Jugador", "Stephen Curry")
+            st.markdown("#### Agregar Manualmente")
+            p2_jugador = st.text_input("Jugador", "")
             p2_stat_label = st.selectbox("Stat", list(stat_options.keys()), key="p2_stat")
             p2_stat_col = stat_options[p2_stat_label]
-            
             c1, c2 = st.columns(2)
-            p2_linea = c1.number_input("Línea", min_value=0.5, value=25.5, step=0.5)
+            p2_linea = c1.number_input("Línea", min_value=0.5, value=20.5, step=0.5)
             p2_cuota = c2.number_input("Cuota", min_value=1.01, value=1.85, step=0.01)
             
-            st.caption("Filtros")
-            p2_games = st.slider("Partidos", 5, 30, 10, key="p2_slide")
-            p2_min = st.slider("Mins", 0, 40, 15, key="p2_min")
-            
-            if st.form_submit_button("➕ Agregar al Ticket", type="primary"):
+            if st.form_submit_button("➕ Agregar Manual"):
                 df_raw, nombre_real = obtener_datos_api(p2_jugador, temporada_input)
                 if df_raw is not None:
-                    df_proc, hit_rate, cant = procesar_estadisticas(df_raw, p2_stat_col, p2_linea, p2_games, p2_min)
+                    # Usamos valores default para análisis rápido (10 juegos, 15 min)
+                    df_proc, hit_rate, cant = procesar_estadisticas(df_raw, p2_stat_col, p2_linea, 10, 15)
                     if df_proc is not None:
                         st.session_state.ticket.append({
                             "Jugador": nombre_real, "Stat": p2_stat_col, "Línea": p2_linea,
@@ -146,155 +213,127 @@ with tab2:
                         })
                         st.rerun()
 
-    # --- TICKET DERECHO (ESTILO TARJETAS) ---
     with col_ticket:
         if len(st.session_state.ticket) > 0:
             st.markdown(f"### 🎫 Ticket Activo ({len(st.session_state.ticket)} selecciones)")
             
-            # Recorremos cada apuesta y la mostramos en un contenedor "card"
             for i, item in enumerate(st.session_state.ticket):
                 with st.container(border=True):
-                    # Usamos columnas para alinear bien el botón de borrar
-                    # [Información (grande) | Probabilidad | Botón Borrar]
                     c_info, c_prob, c_del = st.columns([4, 2, 1])
-                    
                     with c_info:
                         st.markdown(f"**{item['Jugador']}**")
                         st.caption(f"{item['Stat']} > {item['Línea']} | Cuota: **{item['Cuota']:.2f}**")
-                    
                     with c_prob:
-                        st.metric("Prob. Real", f"{item['Prob_Real']*100:.0f}%")
-                    
+                        # Colorear la probabilidad individual
+                        color_prob = "green" if item['Prob_Real'] > 0.6 else "orange" if item['Prob_Real'] > 0.5 else "red"
+                        st.markdown(f"Prob: :{color_prob}[{item['Prob_Real']*100:.0f}%]")
                     with c_del:
-                        st.write("") # Espacio para bajar un poco el botón
-                        # Botón rojo, clave única
-                        if st.button("🗑️", key=f"del_btn_{i}", type="primary", help="Eliminar selección"):
+                        st.write("")
+                        if st.button("🗑️", key=f"del_{i}"):
                             st.session_state.ticket.pop(i)
                             st.rerun()
             
             st.divider()
 
-            # --- CÁLCULOS FINANCIEROS ---
+            # --- CÁLCULOS AVANZADOS ---
             df_t = pd.DataFrame(st.session_state.ticket)
             cuota_total = df_t['Cuota'].prod()
             prob_total = df_t['Prob_Real'].prod()
             
-            st.markdown("#### 💰 Simulador de Inversión")
-            c_inversion, c_info = st.columns([1, 2])
+            # Cálculo de EV compuesto
+            ev_total = (prob_total * cuota_total) - 1
+            ev_total_pct = ev_total * 100
             
-            with c_inversion:
-                stake = st.number_input("Tu Inversión ($)", min_value=1.0, value=10.0, step=5.0)
+            st.markdown("#### 🧠 Evaluación del Parlay")
             
-            ganancia_bruta = stake * cuota_total
-            ev_monetario = (prob_total * ganancia_bruta) - stake 
-            roi_pct = (ev_monetario / stake) * 100
+            c_res1, c_res2 = st.columns(2)
+            c_res1.metric("Cuota Combinada", f"{cuota_total:.2f}")
+            c_res2.metric("Probabilidad Real", f"{prob_total*100:.2f}%")
+            
+            # Caja de Evaluación
+            titulo, desc, color = evaluar_calidad_apuesta(ev_total_pct)
+            
+            if color == "success":
+                st.success(f"### {titulo}\n{desc}")
+                st.markdown(f"**Ventaja (EV): +{ev_total_pct:.1f}%**")
+            elif color == "warning":
+                st.warning(f"### {titulo}\n{desc}")
+                st.markdown(f"**Ventaja (EV): {ev_total_pct:.1f}%**")
+            else:
+                st.error(f"### {titulo}\n{desc}")
+                st.markdown(f"**Desventaja (EV): {ev_total_pct:.1f}%**")
 
-            with c_info:
-                st.info(f"Cuota Final: **{cuota_total:.2f}**")
-                if ev_monetario > 0:
-                    st.success(f"ROI Esperado: **+${ev_monetario:.2f}** (+{roi_pct:.1f}%)")
-                else:
-                    st.error(f"ROI Esperado: **-${abs(ev_monetario):.2f}** ({roi_pct:.1f}%)")
-
-            if st.button("💾 Guardar Apuesta en Historial", type="primary", use_container_width=True):
-                # Generar descripción
+            # Simulador Monetario
+            st.markdown("#### 💰 Inversión")
+            stake = st.number_input("Tu Inversión ($)", min_value=1.0, value=10.0, step=5.0)
+            ganancia = stake * cuota_total
+            if st.button(f"💾 Guardar (Ganancia Potencial: ${ganancia:.2f})", type="primary", use_container_width=True):
+                 # Generar descripción
                 desc = " + ".join([f"{x['Jugador']} {x['Stat']}>{x['Línea']}" for x in st.session_state.ticket])
                 tipo = "Simple" if len(st.session_state.ticket) == 1 else "Parlay"
                 
-                # Cargar y guardar
                 df_hist = cargar_historial()
                 nueva_fila = pd.DataFrame([{
                     "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
                     "Tipo": tipo, "Detalle": desc,
                     "Cuota": round(cuota_total, 2), "Apostado": stake,
-                    "Ganancia_Potencial": round(ganancia_bruta, 2),
+                    "Ganancia_Potencial": round(ganancia, 2),
                     "Estado": "Pendiente", "Resultado_Neto": 0.0
                 }])
                 
                 df_hist = pd.concat([df_hist, nueva_fila], ignore_index=True)
                 guardar_historial(df_hist)
-                
-                # Limpiar y recargar
                 st.session_state.ticket = []
-                st.toast("✅ Apuesta guardada con éxito!")
+                st.success("Guardado!")
                 time.sleep(1)
                 st.rerun()
 
         else:
-            st.info("👈 El ticket está vacío. Agrega jugadores desde el panel izquierdo.")
+            st.info("👈 Agrega apuestas desde la izquierda o desde la Pestaña 1.")
 
 # ==========================================
-# TAB 3: HISTORIAL (CORREGIDO)
+# TAB 3: HISTORIAL
 # ==========================================
 with tab3:
-    col_header, col_refresh = st.columns([4, 1])
-    with col_header:
-        st.header("📜 Historial de Apuestas")
-    with col_refresh:
-        if st.button("🔄 Refrescar Tabla"):
-            st.rerun()
+    st.header("📜 Historial de Apuestas")
+    if st.button("🔄 Refrescar"): st.rerun()
     
-    # Cargamos el historial SIEMPRE al abrir esta pestaña
     df_hist = cargar_historial()
-    
-    if df_hist.empty:
-        st.warning("El archivo de historial está vacío o no existe aún.")
-        st.write("Guarda una apuesta en la Pestaña 2 para verla aquí.")
-    else:
+    if not df_hist.empty:
         # Métricas
         ganancia_total = df_hist['Resultado_Neto'].sum()
         total_apuestas = len(df_hist)
         wins = len(df_hist[df_hist['Estado'] == 'Ganada'])
         
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Total Apuestas", total_apuestas)
-        m2.metric("Aciertos (Wins)", f"{wins}")
-        m3.metric("Balance Total", f"${ganancia_total:.2f}", delta_color="normal", 
-                  delta="Ganancia" if ganancia_total > 0 else "Pérdida")
-
-        st.divider()
-        st.markdown("### Gestionar Estados")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Apuestas", total_apuestas)
+        c2.metric("Wins", wins)
+        c3.metric("Balance", f"${ganancia_total:.2f}", delta="Ganancia" if ganancia_total>0 else "Pérdida")
         
-        # Editor interactivo
+        st.divider()
+        
         edited_df = st.data_editor(
             df_hist,
             column_config={
-                "Fecha": st.column_config.TextColumn("Fecha", disabled=True),
-                "Detalle": st.column_config.TextColumn("Detalle", width="large", disabled=True),
-                "Estado": st.column_config.SelectboxColumn(
-                    "Estado",
-                    width="medium",
-                    options=["Pendiente", "Ganada", "Perdida", "Anulada"],
-                    required=True
-                ),
-                "Resultado_Neto": st.column_config.NumberColumn("Balance", format="$%.2f", disabled=True)
+                "Estado": st.column_config.SelectboxColumn("Estado", options=["Pendiente", "Ganada", "Perdida", "Anulada"], required=True),
+                "Resultado_Neto": st.column_config.NumberColumn("Neto", format="$%.2f", disabled=True)
             },
-            hide_index=True,
-            num_rows="dynamic",
-            key="editor_historial" 
+            hide_index=True, num_rows="dynamic", key="editor"
         )
-
-        if st.button("💾 Actualizar Cambios de Estado", type="primary"):
+        
+        if st.button("💾 Actualizar Estados"):
             for index, row in edited_df.iterrows():
-                estado = row['Estado']
-                apostado = row['Apostado']
-                potencial = row['Ganancia_Potencial']
-                
-                if estado == "Ganada":
-                    # Neto = Total Cobrado - Lo Apostado
-                    edited_df.at[index, 'Resultado_Neto'] = potencial - apostado
-                elif estado == "Perdida":
-                    edited_df.at[index, 'Resultado_Neto'] = -apostado
+                if row['Estado'] == "Ganada":
+                    edited_df.at[index, 'Resultado_Neto'] = row['Ganancia_Potencial'] - row['Apostado']
+                elif row['Estado'] == "Perdida":
+                    edited_df.at[index, 'Resultado_Neto'] = -row['Apostado']
                 else:
                     edited_df.at[index, 'Resultado_Neto'] = 0.0
-            
             guardar_historial(edited_df)
-            st.success("Balance actualizado.")
             st.rerun()
-
-        # Gráfico
+            
         if total_apuestas > 0:
-            st.markdown("### 📈 Curva de Ganancias")
+            st.markdown("### Curva de Ganancias")
             df_chart = edited_df.copy()
             df_chart['Acumulado'] = df_chart['Resultado_Neto'].cumsum()
             st.line_chart(df_chart['Acumulado'])
