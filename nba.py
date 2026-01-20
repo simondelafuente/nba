@@ -27,13 +27,14 @@ def guardar_historial(df):
     df.to_csv(FILE_HISTORIAL, index=False)
 
 # --- FUNCIONES NBA ---
-def limpiar_minutos(val):
-    try:
-        if isinstance(val, (int, float)): return float(val)
-        val_str = str(val).strip()
-        if ':' in val_str: return float(val_str.split(':')[0])
-        else: return float(val_str)
-    except: return 0.0
+# --- FUNCIONES NBA ---
+from nba_logic import (
+    limpiar_minutos, 
+    procesar_estadisticas, 
+    calcular_confianza, 
+    obtener_recomendacion_texto, 
+    evaluar_calidad_apuesta
+)
 
 @st.cache_data(ttl=3600)
 def obtener_datos_api(jugador, temporada):
@@ -48,51 +49,27 @@ def obtener_datos_api(jugador, temporada):
         return df, nombre
     except Exception as e: return None, f"Error: {e}"
 
-def procesar_estadisticas(df, stat_col, linea, n_partidos, min_minutos):
-    df['MIN_CLEAN'] = df['MIN'].apply(limpiar_minutos)
-    df_validos = df[df['MIN_CLEAN'] >= min_minutos].copy()
-    ultimos_n = df_validos.head(n_partidos).copy()
-    if len(ultimos_n) == 0: return None, 0, 0
-    overs = ultimos_n[ultimos_n[stat_col] > linea]
-    hit_rate = len(overs) / len(ultimos_n)
-    ultimos_n['LOC_VIS'] = ultimos_n['MATCHUP'].apply(lambda x: '🏠 CASA' if 'vs.' in x else '✈️ FUERA')
-    return ultimos_n, hit_rate, len(ultimos_n)
-
 # --- GRÁFICO MEJORADO ---
 def crear_grafico_detalle(df, stat_col, linea):
-    # Agregamos color según si superó la línea
     df['Color'] = df[stat_col].apply(lambda x: 'Verde (Over)' if x > linea else 'Rojo (Under)')
     
-    # Gráfico base
     base = alt.Chart(df).encode(
         x=alt.X('GAME_DATE:T', title="Fecha"),
         y=alt.Y(f'{stat_col}:Q', title="Valor"),
         tooltip=['GAME_DATE', 'MATCHUP', stat_col, 'MIN']
-    ).properties(height=300)
+    ).properties(height=350)
 
-    # Puntos (con colores)
-    puntos = base.mark_circle(size=100).encode(
+    puntos = base.mark_circle(size=120).encode(
         color=alt.Color('Color', scale=alt.Scale(domain=['Verde (Over)', 'Rojo (Under)'], range=['#2ecc71', '#e74c3c']))
     )
 
-    # Línea de tendencia (conectando puntos)
-    linea_tendencia = base.mark_line(color='gray', opacity=0.5)
+    linea_tendencia = base.transform_loess(
+        'GAME_DATE', stat_col, bandwidth=0.3
+    ).mark_line(color='#3498db', size=3)
 
-    # Línea de Apuesta (Referencia)
-    regla = alt.Chart(pd.DataFrame({'y': [linea]})).mark_rule(color='blue', strokeDash=[5, 5]).encode(y='y')
+    regla = alt.Chart(pd.DataFrame({'y': [linea]})).mark_rule(color='white', strokeDash=[5, 5]).encode(y='y')
 
-    return (linea_tendencia + puntos + regla).interactive()
-
-# --- EVALUADOR DE APUESTA ---
-def evaluar_calidad_apuesta(ev_porcentaje):
-    if ev_porcentaje > 20:
-        return "💎 JOYA OCULTA", "Excelente. La casa está pagando muchísimo más de lo que debería.", "success"
-    elif ev_porcentaje > 5:
-        return "✅ BUENA APUESTA", "Rentable a largo plazo. Tienes ventaja matemática.", "success"
-    elif ev_porcentaje > -10:
-        return "⚖️ APUESTA JUSTA", "Riesgo equilibrado. Depende más de la suerte hoy.", "warning"
-    else:
-        return "💀 TRAMPA MORTAL", "Mala apuesta. La probabilidad real es muy baja para esa cuota.", "error"
+    return (puntos + linea_tendencia + regla).interactive()
 
 # --- INICIALIZAR ESTADO ---
 if 'ticket' not in st.session_state: st.session_state.ticket = []
@@ -138,46 +115,61 @@ with tab1:
         
     with col2:
         if 'analisis_actual' in st.session_state:
-            with st.spinner("Analizando..."):
+            with st.spinner("Analizando tendencias..."):
                 df_raw, nombre_real = obtener_datos_api(p1_jugador, temporada_input)
                 
                 if df_raw is not None:
-                    df_proc, hit_rate, cant = procesar_estadisticas(df_raw, p1_stat_col, p1_linea, p1_games, p1_min)
+                    stats = procesar_estadisticas(df_raw, p1_stat_col, p1_linea, p1_games, p1_min)
                     
-                    if df_proc is not None:
-                        # Cálculo EV
-                        ev = (hit_rate * p1_cuota) - 1
-                        ev_pct = ev * 100
+                    if stats is not None:
+                        # Cálculos de Confianza
+                        score, ev, prob_est = calcular_confianza(stats, p1_linea, p1_cuota)
+                        titulo_rec, desc_rec, color_rec = obtener_recomendacion_texto(score, ev)
                         
-                        # --- ENCABEZADO DE RESULTADOS ---
-                        st.markdown(f"### Resultados: {nombre_real}")
+                        # --- ENCABEZADO PRO ---
+                        st.markdown(f"## {nombre_real} vs Línea {p1_linea}")
                         
-                        m1, m2, m3 = st.columns(3)
-                        m1.metric("Hit Rate (Real)", f"{hit_rate*100:.1f}%")
-                        m2.metric("Prob. Implícita", f"{(1/p1_cuota)*100:.1f}%")
-                        m3.metric("EV (Valor)", f"{ev_pct:.1f}%", delta="Bueno" if ev>0 else "Malo")
+                        # Alertas de recomendación
+                        if color_rec == "success": st.success(f"### {titulo_rec}\n{desc_rec}")
+                        elif color_rec == "warning": st.warning(f"### {titulo_rec}\n{desc_rec}")
+                        else: st.error(f"### {titulo_rec}\n{desc_rec}")
                         
-                        # Calidad de Apuesta
-                        titulo_calidad, desc_calidad, color_calidad = evaluar_calidad_apuesta(ev_pct)
-                        if color_calidad == "success": st.success(f"**{titulo_calidad}:** {desc_calidad}")
-                        elif color_calidad == "warning": st.warning(f"**{titulo_calidad}:** {desc_calidad}")
-                        else: st.error(f"**{titulo_calidad}:** {desc_calidad}")
+                        # --- METRICAS PRINCIPALES (KPIs) ---
+                        k1, k2, k3, k4 = st.columns(4)
+                        k1.metric("Confianza IA", f"{score:.0f}/100", delta=f"{ev*100:.1f}% EV")
+                        k2.metric(f"Hit Rate (L{p1_games})", f"{stats['hit_rate_n']*100:.0f}%", 
+                                  delta=f"{stats['hit_rate_n'] - stats['hit_rate_season']:.1%}")
+                        k3.metric("Promedio Reciente", f"{stats['avg_recent']:.1f}", 
+                                  delta=f"{stats['avg_recent'] - p1_linea:.1f} vs Linea")
+                        k4.metric("Consistencia", f"±{stats['std_dev']:.1f}", help="Desviación estándar (Menor es mejor)")
 
-                        # --- BOTÓN MÁGICO: AGREGAR AL TICKET ---
+                        # --- SPLITS Y CONTEXTO ---
+                        st.markdown("#### 📊 Análisis de Contexto")
+                        c_split1, c_split2 = st.columns(2)
+                        
+                        with c_split1:
+                            st.write("**Desempeño en Casa (🏠)**")
+                            st.progress(stats['hit_rate_home'], text=f"Hit Rate: {stats['hit_rate_home']*100:.0f}% (Avg: {stats['avg_home']:.1f})")
+                        
+                        with c_split2:
+                            st.write("**Desempeño Fuera (✈️)**")
+                            st.progress(stats['hit_rate_away'], text=f"Hit Rate: {stats['hit_rate_away']*100:.0f}% (Avg: {stats['avg_away']:.1f})")
+
+                        # --- BOTÓN AGREGAR ---
                         st.markdown("---")
                         col_btn_add, col_espacio = st.columns([1, 2])
                         with col_btn_add:
                             if st.button("➕ Agregar esta apuesta al Parlay", type="primary"):
                                 st.session_state.ticket.append({
                                     "Jugador": nombre_real, "Stat": p1_stat_col, "Línea": p1_linea,
-                                    "Cuota": p1_cuota, "Prob_Real": hit_rate
+                                    "Cuota": p1_cuota, "Prob_Real": prob_est 
                                 })
                                 st.toast(f"✅ {nombre_real} agregado al Ticket!")
                         st.markdown("---")
 
-                        # --- GRÁFICO PRO (ALTAIR) ---
-                        st.markdown("### 📈 Rendimiento Visual")
-                        chart = crear_grafico_detalle(df_proc, p1_stat_col, p1_linea)
+                        # --- GRÁFICO ---
+                        st.markdown("### 📈 Tendencia Visual")
+                        chart = crear_grafico_detalle(stats['df_reciente'], p1_stat_col, p1_linea)
                         st.altair_chart(chart, use_container_width=True)
                         
                     else: st.warning("Datos insuficientes con esos filtros.")
@@ -204,12 +196,14 @@ with tab2:
             if st.form_submit_button("➕ Agregar Manual"):
                 df_raw, nombre_real = obtener_datos_api(p2_jugador, temporada_input)
                 if df_raw is not None:
-                    # Usamos valores default para análisis rápido (10 juegos, 15 min)
-                    df_proc, hit_rate, cant = procesar_estadisticas(df_raw, p2_stat_col, p2_linea, 10, 15)
-                    if df_proc is not None:
+                    # Usamos valores default: 10 juegos, 15 min
+                    stats = procesar_estadisticas(df_raw, p2_stat_col, p2_linea, 10, 15)
+                    if stats is not None:
+                        # Calcular prob rápida
+                        score, ev, prob = calcular_confianza(stats, p2_linea, p2_cuota)
                         st.session_state.ticket.append({
                             "Jugador": nombre_real, "Stat": p2_stat_col, "Línea": p2_linea,
-                            "Cuota": p2_cuota, "Prob_Real": hit_rate
+                            "Cuota": p2_cuota, "Prob_Real": prob
                         })
                         st.rerun()
 
